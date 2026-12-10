@@ -1,0 +1,8 @@
+.DS_Store
+*.swp
+*.swo
+*~
+
+# Neovim plugin manager clones (nested git repos)
+config/nvim/lazy/
+config/nvim/lazy.nvim/
