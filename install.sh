@@ -18,6 +18,14 @@ LINKS=(
   "zsh/.zlogin:.zlogin"
   "vim/.vimrc:.vimrc"
   "config/nvim:.config/nvim"
+  # AI Agent shared instructions (Claude Code / Codex / Gemini CLI / Antigravity)
+  "ai/INSTRUCTIONS.md:.claude/CLAUDE.md"
+  "ai/INSTRUCTIONS.md:.codex/AGENTS.md"
+  "ai/INSTRUCTIONS.md:.gemini/GEMINI.md"
+  # AI Agent portable skills
+  "ai/skills/sync-claude-best-practices:.agents/skills/sync-claude-best-practices"
+  "ai/skills/sync-claude-best-practices:.claude/skills/sync-claude-best-practices"
+  "ai/skills/sync-claude-best-practices:.gemini/skills/sync-claude-best-practices"
 )
 
 ensure_backup_dir() {

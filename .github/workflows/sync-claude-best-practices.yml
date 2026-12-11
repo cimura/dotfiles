@@ -1,0 +1,87 @@
+name: Sync Claude Best Practices
+
+on:
+  schedule:
+    # 毎週月曜 09:00 JST (00:00 UTC) に実行
+    - cron: "0 0 * * 1"
+  workflow_dispatch:
+    inputs:
+      article_url:
+        description: "Optional specific Claude / Anthropic blog URL to analyze"
+        required: false
+        default: ""
+        type: string
+      dry_run:
+        description: "Run comparison without creating a Pull Request"
+        required: false
+        default: false
+        type: boolean
+
+permissions:
+  contents: write
+  pull-requests: write
+
+concurrency:
+  group: sync-claude-best-practices
+  cancel-in-progress: false
+
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Check for existing open sync PR
+        id: existing_pr
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          open_pr=$(gh pr list --state open --search "head:docs/sync-claude-blog-" --json url --jq '.[0].url // ""')
+          if [[ -n "${open_pr}" ]]; then
+            echo "Found existing open sync PR: ${open_pr}"
+            echo "skip=true" >> "${GITHUB_OUTPUT}"
+          else
+            echo "skip=false" >> "${GITHUB_OUTPUT}"
+          fi
+
+      - name: Run Gemini best-practices comparison
+        id: sync
+        if: steps.existing_pr.outputs.skip != 'true'
+        env:
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          GEMINI_MODEL: gemini-2.5-flash
+          ARTICLE_URL: ${{ inputs.article_url || '' }}
+          DRY_RUN: ${{ inputs.dry_run || false }}
+        run: |
+          python3 scripts/sync_claude_best_practices.py
+
+      - name: Create Draft Pull Request
+        if: steps.existing_pr.outputs.skip != 'true' && steps.sync.outputs.has_updates == 'true'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          branch="docs/sync-claude-blog-$(date -u +%Y%m%d-%H%M)"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+          git checkout -b "${branch}"
+          git add ai/INSTRUCTIONS.md
+
+          if git diff --cached --quiet; then
+            echo "No staged changes to commit."
+            exit 0
+          fi
+
+          pr_title="$(cat /tmp/sync_claude_pr_title.txt)"
+          git commit -m "${pr_title}"
+          git push -u origin "${branch}"
+
+          gh pr create \
+            --draft \
+            --base main \
+            --head "${branch}" \
+            --title "${pr_title}" \
+            --body-file /tmp/sync_claude_pr_body.md
