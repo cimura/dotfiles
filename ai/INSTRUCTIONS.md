@@ -35,17 +35,19 @@ This document defines the project's rules, objectives, and progress management m
 - **Detailed sub-tasks for each main task must be defined in `.tmp/task.md`**.
 - **You must update `.tmp/task.md` as you make progress on your work.**
 
-1.  First, create a plan and document the requirements in `.tmp/design.md`.
-2.  Based on the requirements, identify all necessary tasks and list them in a Markdown file at `.tmp/task.md`.
-3.  Once the plan is established, create a new branch and begin your work.
-    - Branch names should start with `feature/` followed by a brief summary of the task.
-4.  Break down tasks into small, manageable units that can be completed within a single commit.
-5.  Create a checklist for each task to manage its progress.
-6.  Always apply a code formatter to maintain readability.
-7.  Do not commit your changes. Instead, ask for confirmation.
-8.  When instructed to create a Pull Request (PR), use the following format:
-    - **Title**: A brief summary of the task.
-    - **Key Changes**: Describe the changes, points of caution, etc.
-    - **Testing**: Specify which tests passed, which tests were added, and clearly state how to run the tests.
-    - **Related Tasks**: Provide links or numbers for related tasks.
-    - **Other**: Include any other special notes or relevant information.
+1. First, create a plan and document the requirements in `.tmp/design.md`.
+   - Only write down what cannot be discovered by reading the repository code itself (such as meeting decisions, deployment procedures, or environment variable requirements).
+   - When requirements are vague, proactively ask clarifying questions before implementation.
+2. Based on the requirements, identify all necessary tasks and list them in a Markdown file at `.tmp/task.md`.
+3. Once the plan is established, create a new branch and begin your work.
+   - Branch names should start with `feature/` followed by a brief summary of the task.
+4. Break down tasks into small, manageable units that can be completed within a single commit.
+5. Create a checklist for each task to manage its progress.
+6. Always apply a code formatter to maintain readability.
+7. Do not commit your changes. Instead, ask for confirmation.
+8. When instructed to create a Pull Request (PR), use the following format:
+   - **Title**: A brief summary of the task.
+   - **Key Changes**: Describe the changes, points of caution, etc.
+   - **Testing**: Specify which tests passed, which tests were added, and clearly state how to run the tests.
+   - **Related Tasks**: Provide links or numbers for related tasks.
+   - **Other**: Include any other special notes or relevant information.
