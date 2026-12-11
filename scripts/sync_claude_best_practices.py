@@ -8,7 +8,9 @@ import os
 import re
 import sys
 import urllib.error
+import urllib.parse
 import urllib.request
+from html.parser import HTMLParser
 from pathlib import Path
 
 DEFAULT_MODEL = "gemini-3.5-flash-lite"
@@ -16,28 +18,150 @@ INSTRUCTIONS_PATH = Path("ai/INSTRUCTIONS.md")
 PR_TITLE_PATH = Path("/tmp/sync_claude_pr_title.txt")
 PR_BODY_PATH = Path("/tmp/sync_claude_pr_body.md")
 
+BEST_PRACTICES_URL = "https://code.claude.com/docs/en/best-practices"
+ENGINEERING_INDEX_URL = "https://www.anthropic.com/engineering"
+USER_AGENT = "Mozilla/5.0 (compatible; dotfiles-claude-sync/1.0)"
+MAX_CHARS_PER_ARTICLE = 10000
+MAX_ENGINEERING_ARTICLES = 2
 
-def build_prompt(current_instructions: str, article_url: str) -> str:
-    """Build the Gemini prompt for comparing official blog best practices against INSTRUCTIONS.md."""
+
+class _HTMLTextExtractor(HTMLParser):
+    """Extract readable plain text, page title, and links from HTML."""
+
+    SKIP_TAGS = {"script", "style", "noscript", "svg", "nav", "footer", "header"}
+
+    def __init__(self) -> None:
+        super().__init__()
+        self._skip_depth = 0
+        self._in_title = False
+        self.title_parts: list[str] = []
+        self.text_parts: list[str] = []
+        self.links: list[str] = []
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        lower = tag.lower()
+        if lower in self.SKIP_TAGS:
+            self._skip_depth += 1
+            return
+        if lower == "title":
+            self._in_title = True
+        if lower == "a":
+            for key, val in attrs:
+                if key.lower() == "href" and val:
+                    self.links.append(val)
+
+    def handle_endtag(self, tag: str) -> None:
+        lower = tag.lower()
+        if lower in self.SKIP_TAGS and self._skip_depth > 0:
+            self._skip_depth -= 1
+            return
+        if lower == "title":
+            self._in_title = False
+        if lower in {"p", "div", "li", "h1", "h2", "h3", "h4", "br", "tr"}:
+            self.text_parts.append("\n")
+
+    def handle_data(self, data: str) -> None:
+        if self._in_title:
+            self.title_parts.append(data)
+        if self._skip_depth == 0:
+            self.text_parts.append(data)
+
+
+def fetch_page(url: str) -> tuple[str, str, list[str]]:
+    """Fetch a web page and return (title, cleaned_text, links)."""
+    req = urllib.request.Request(url, headers={"User-Agent": USER_AGENT})
+    with urllib.request.urlopen(req, timeout=30) as resp:
+        raw_bytes = resp.read()
+        charset = resp.headers.get_content_charset() or "utf-8"
+        html = raw_bytes.decode(charset, errors="replace")
+
+    parser = _HTMLTextExtractor()
+    parser.feed(html)
+    title = re.sub(r"\s+", " ", "".join(parser.title_parts)).strip() or url
+    text = re.sub(r"[ \t]+", " ", "".join(parser.text_parts))
+    text = re.sub(r"\n{3,}", "\n\n", text).strip()
+    return title, text, parser.links
+
+
+def collect_articles(article_url: str) -> list[dict[str, str]]:
+    """Fetch target Claude / Anthropic best-practice articles directly via HTTP."""
+    articles: list[dict[str, str]] = []
+
     if article_url:
-        source_instruction = (
-            f"Analyze the following specific article URL using Google Search grounding: {article_url}\n"
-            "Focus strictly on actionable AI-assisted software engineering best practices from this article."
+        title, text, _ = fetch_page(article_url)
+        articles.append(
+            {
+                "title": title,
+                "url": article_url,
+                "content": text[:MAX_CHARS_PER_ARTICLE],
+            }
         )
-    else:
-        source_instruction = (
-            "Search for recent official Claude and Anthropic engineering blog posts and best-practice guides from:\n"
-            "- https://www.anthropic.com/engineering\n"
-            "- https://claude.com/blog\n"
-            "- https://code.claude.com/docs/en/best-practices\n"
-            "Focus on recent, high-signal, actionable best practices for AI-assisted software development "
-            "(context management, instruction file hygiene, planning, verification loops, prompt clarity)."
+        return articles
+
+    # 公式ベストプラクティスガイドを取得
+    try:
+        title, text, _ = fetch_page(BEST_PRACTICES_URL)
+        articles.append(
+            {
+                "title": title,
+                "url": BEST_PRACTICES_URL,
+                "content": text[:MAX_CHARS_PER_ARTICLE],
+            }
         )
+        print(f"Fetched: {BEST_PRACTICES_URL} ({len(text)} chars)")
+    except Exception as exc:
+        print(f"Warning: failed to fetch {BEST_PRACTICES_URL}: {exc}", file=sys.stderr)
+
+    # Anthropic Engineeringブログ一覧から最新記事URLを抽出して上位を取得
+    try:
+        _, _, links = fetch_page(ENGINEERING_INDEX_URL)
+        seen: set[str] = set()
+        post_urls: list[str] = []
+        for href in links:
+            abs_url = urllib.parse.urljoin(ENGINEERING_INDEX_URL, href).split("#")[0].split("?")[0]
+            if (
+                abs_url.startswith("https://www.anthropic.com/engineering/")
+                and abs_url != f"{ENGINEERING_INDEX_URL}/"
+                and abs_url not in seen
+            ):
+                seen.add(abs_url)
+                post_urls.append(abs_url)
+
+        for post_url in post_urls[:MAX_ENGINEERING_ARTICLES]:
+            try:
+                title, text, _ = fetch_page(post_url)
+                articles.append(
+                    {
+                        "title": title,
+                        "url": post_url,
+                        "content": text[:MAX_CHARS_PER_ARTICLE],
+                    }
+                )
+                print(f"Fetched: {post_url} ({len(text)} chars)")
+            except Exception as exc:
+                print(f"Warning: failed to fetch {post_url}: {exc}", file=sys.stderr)
+    except Exception as exc:
+        print(f"Warning: failed to fetch {ENGINEERING_INDEX_URL}: {exc}", file=sys.stderr)
+
+    return articles
+
+
+def build_prompt(current_instructions: str, articles: list[dict[str, str]]) -> str:
+    """Build the Gemini prompt for comparing fetched articles against INSTRUCTIONS.md."""
+    article_blocks = []
+    for idx, art in enumerate(articles, start=1):
+        article_blocks.append(
+            f"<article index=\"{idx}\" title=\"{art['title']}\" url=\"{art['url']}\">\n"
+            f"{art['content']}\n"
+            f"</article>"
+        )
+    articles_xml = "\n\n".join(article_blocks)
 
     return f"""You are maintaining a shared global AI agent system prompt (`ai/INSTRUCTIONS.md`) in a personal dotfiles repository.
 This file is symlinked across Claude Code, Antigravity, Codex, and Gemini CLI.
 
-{source_instruction}
+Below are official Claude / Anthropic best-practice articles fetched today:
+{articles_xml}
 
 Here is the CURRENT content of `ai/INSTRUCTIONS.md`:
 <current_instructions>
@@ -51,8 +175,7 @@ Rules for proposing updates:
 4. Keep the Markdown clean, concise, and well-structured. Do not use emojis.
 5. Write `summary`, `changes`, and `skipped_notes` in natural Japanese without unnecessary spaces around English words.
 
-Respond ONLY with a valid JSON object inside a ```json fenced code block matching this exact schema:
-```json
+Respond with a valid JSON object matching this exact schema:
 {{
   "has_updates": true,
   "pr_title": "docs(ai): sync best practices from Claude blog",
@@ -71,18 +194,19 @@ Respond ONLY with a valid JSON object inside a ```json fenced code block matchin
   ],
   "updated_instructions_md": "Full updated Markdown content of ai/INSTRUCTIONS.md (or empty string if has_updates is false)"
 }}
-```
 """
 
 
 def call_gemini(api_key: str, model: str, prompt: str) -> dict:
-    """Call Gemini REST API with Google Search grounding enabled."""
+    """Call Gemini REST API without external grounding tools."""
     url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
-    # Gemini APIはgoogle_searchツールとresponseMimeTypeの併用ができないため、プロンプトでJSON出力を指定する
+    # google_searchツールを使わずPython側で記事を取得するため、無料枠で動作しJSON出力も安定する
     payload = {
         "contents": [{"role": "user", "parts": [{"text": prompt}]}],
-        "tools": [{"google_search": {}}],
-        "generationConfig": {"temperature": 0.2},
+        "generationConfig": {
+            "temperature": 0.2,
+            "responseMimeType": "application/json",
+        },
     }
     data = json.dumps(payload).encode("utf-8")
     req = urllib.request.Request(
@@ -114,25 +238,11 @@ def extract_json_from_text(text: str) -> dict:
     return json.loads(raw)
 
 
-def extract_grounding_sources(response: dict) -> list[dict[str, str]]:
-    """Extract verified web source citations from Gemini groundingMetadata."""
-    sources: list[dict[str, str]] = []
-    seen_urls: set[str] = set()
-    for candidate in response.get("candidates", []):
-        metadata = candidate.get("groundingMetadata", {})
-        for chunk in metadata.get("groundingChunks", []):
-            web = chunk.get("web", {})
-            uri = web.get("uri", "").strip()
-            title = web.get("title", "").strip() or uri
-            if uri and uri not in seen_urls:
-                seen_urls.add(uri)
-                sources.append({"title": title, "url": uri})
-    return sources
-
-
-def build_pr_body(result: dict, grounding_sources: list[dict[str, str]]) -> str:
+def build_pr_body(result: dict, fetched_articles: list[dict[str, str]]) -> str:
     """Build the Markdown PR description in Japanese."""
-    sources = result.get("sources") or grounding_sources
+    sources = result.get("sources") or [
+        {"title": art["title"], "url": art["url"]} for art in fetched_articles
+    ]
     source_lines = [
         f"- [{item.get('title', item.get('url', 'Source'))}]({item.get('url', '')})"
         for item in sources
@@ -195,10 +305,15 @@ def main() -> int:
     article_url = os.environ.get("ARTICLE_URL", "").strip()
     dry_run = os.environ.get("DRY_RUN", "false").strip().lower() == "true"
 
-    current_text = INSTRUCTIONS_PATH.read_text(encoding="utf-8")
-    prompt = build_prompt(current_text, article_url)
+    articles = collect_articles(article_url)
+    if not articles:
+        print("Error: failed to fetch any target articles.", file=sys.stderr)
+        return 1
 
-    print(f"Calling Gemini model '{model}' with Google Search grounding...")
+    current_text = INSTRUCTIONS_PATH.read_text(encoding="utf-8")
+    prompt = build_prompt(current_text, articles)
+
+    print(f"Calling Gemini model '{model}' with {len(articles)} fetched article(s)...")
     response = call_gemini(api_key=api_key, model=model, prompt=prompt)
 
     candidates = response.get("candidates", [])
@@ -226,8 +341,7 @@ def main() -> int:
         return 0
 
     pr_title = (result.get("pr_title") or "docs(ai): sync best practices from Claude blog").strip()
-    grounding_sources = extract_grounding_sources(response)
-    pr_body = build_pr_body(result, grounding_sources)
+    pr_body = build_pr_body(result, articles)
 
     if dry_run:
         print("[dry-run] Proposed PR title:", pr_title)
