@@ -11,7 +11,7 @@ import urllib.error
 import urllib.request
 from pathlib import Path
 
-DEFAULT_MODEL = "gemini-2.5-flash"
+DEFAULT_MODEL = "gemini-3.5-flash-lite"
 INSTRUCTIONS_PATH = Path("ai/INSTRUCTIONS.md")
 PR_TITLE_PATH = Path("/tmp/sync_claude_pr_title.txt")
 PR_BODY_PATH = Path("/tmp/sync_claude_pr_body.md")
