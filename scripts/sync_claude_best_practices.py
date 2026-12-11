@@ -7,6 +7,7 @@ import json
 import os
 import re
 import sys
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -198,7 +199,7 @@ Respond with a valid JSON object matching this exact schema:
 
 
 def call_gemini(api_key: str, model: str, prompt: str) -> dict:
-    """Call Gemini REST API without external grounding tools."""
+    """Call Gemini REST API with retry on transient server errors."""
     url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
     # google_searchツールを使わずPython側で記事を取得するため、無料枠で動作しJSON出力も安定する
     payload = {
@@ -209,21 +210,34 @@ def call_gemini(api_key: str, model: str, prompt: str) -> dict:
         },
     }
     data = json.dumps(payload).encode("utf-8")
-    req = urllib.request.Request(
-        url,
-        data=data,
-        headers={
-            "Content-Type": "application/json",
-            "x-goog-api-key": api_key,
-        },
-        method="POST",
-    )
-    try:
-        with urllib.request.urlopen(req, timeout=120) as resp:
-            return json.loads(resp.read().decode("utf-8"))
-    except urllib.error.HTTPError as exc:
-        body = exc.read().decode("utf-8", errors="replace")
-        raise RuntimeError(f"Gemini API HTTP {exc.code}: {body}") from exc
+    # 一時的な503（高負荷）や429で定期実行が落ちないよう指数バックオフでリトライする
+    retry_delays = [5, 15, 30]
+    for attempt in range(len(retry_delays) + 1):
+        req = urllib.request.Request(
+            url,
+            data=data,
+            headers={
+                "Content-Type": "application/json",
+                "x-goog-api-key": api_key,
+            },
+            method="POST",
+        )
+        try:
+            with urllib.request.urlopen(req, timeout=120) as resp:
+                return json.loads(resp.read().decode("utf-8"))
+        except urllib.error.HTTPError as exc:
+            body = exc.read().decode("utf-8", errors="replace")
+            if exc.code in {429, 500, 502, 503, 504} and attempt < len(retry_delays):
+                wait_sec = retry_delays[attempt]
+                print(
+                    f"Gemini API returned HTTP {exc.code}; retrying in {wait_sec}s "
+                    f"(attempt {attempt + 1}/{len(retry_delays)})...",
+                    file=sys.stderr,
+                )
+                time.sleep(wait_sec)
+                continue
+            raise RuntimeError(f"Gemini API HTTP {exc.code}: {body}") from exc
+    raise RuntimeError("Gemini API call failed after retries.")
 
 
 def extract_json_from_text(text: str) -> dict:
