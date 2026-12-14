@@ -37,7 +37,7 @@ This document defines the project's rules, objectives, and progress management m
 
 1. First, create a plan and document the requirements in `.tmp/design.md`.
    - Only write down what cannot be discovered by reading the repository code itself (such as meeting decisions, deployment procedures, or environment variable requirements).
-   - When requirements are vague, proactively ask clarifying questions before implementation.
+   - When requirements are vague, proactively ask clarifying questions before implementation. You may also ask the AI to interview you to flesh out the details before generating the final spec.
 2. Based on the requirements, identify all necessary tasks and list them in a Markdown file at `.tmp/task.md`.
 3. Once the plan is established, create a new branch and begin your work.
    - Branch names should start with `feature/` followed by a brief summary of the task.
